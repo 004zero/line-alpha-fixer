@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LINEスタンプ 透過漏れチェッカー＆修正</title>
+<script src="lib/pako.min.js"></script>
+<script src="lib/UPNG.js"></script>
+<script src="lib/jszip.min.js"></script>
+<style>
+:root{--bg:#1b1e26;--bg2:#232733;--bg3:#2c3140;--line:#3a4052;--tx:#e8eaf0;--tx2:#9aa1b5;--ac:#06c755;--ac2:#00b34a;--warn:#ffb020;--err:#ff5b6a;}
+*{box-sizing:border-box;margin:0;padding:0;}
+html,body{height:100%;}
+body{background:var(--bg);color:var(--tx);font-family:"Yu Gothic UI","Meiryo",sans-serif;font-size:13px;display:flex;flex-direction:column;overflow:hidden;}
+button{background:var(--bg3);color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:6px 10px;cursor:pointer;font-size:12px;font-family:inherit;}
+button:hover{background:#374057;}
+button.primary{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:bold;}
+button.primary:hover{background:var(--ac2);}
+button:disabled{opacity:.45;cursor:default;}
+select,input[type=number]{background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:5px;padding:4px 6px;font-family:inherit;font-size:12px;}
+input[type=range]{accent-color:var(--ac);}
+input[type=checkbox]{accent-color:var(--ac);}
+header{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--bg2);border-bottom:1px solid var(--line);flex-wrap:wrap;}
+header h1{font-size:15px;color:var(--ac);white-space:nowrap;margin-right:6px;}
+header .sp{flex:1;}
+main{flex:1;display:flex;min-height:0;}
+#side{width:250px;background:var(--bg2);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;}
+#side .hd{padding:6px 10px;border-bottom:1px solid var(--line);color:var(--tx2);display:flex;justify-content:space-between;align-items:center;}
+#list{flex:1;overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:5px;}
+.fitem{display:flex;gap:8px;align-items:center;padding:5px;border:1px solid var(--line);border-radius:7px;cursor:pointer;background:var(--bg);}
+.fitem.sel{border-color:var(--ac);box-shadow:0 0 0 2px rgba(6,199,85,.3);}
+.fitem canvas{width:44px;height:38px;background:repeating-conic-gradient(#3a3f4e 0 25%,#2e3342 0 50%) 0 0/8px 8px;border-radius:4px;flex-shrink:0;}
+.fitem .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;}
+.badge{font-size:9px;padding:1px 5px;border-radius:8px;font-weight:bold;white-space:nowrap;}
+.badge.ng{background:var(--err);color:#fff;}
+.badge.ok{background:var(--ac);color:#fff;}
+.badge.fix{background:var(--warn);color:#000;}
+#center{flex:1;display:flex;flex-direction:column;align-items:center;padding:12px;gap:10px;overflow-y:auto;min-width:0;}
+#viewWrap{position:relative;background:repeating-conic-gradient(#3a3f4e 0 25%,#2e3342 0 50%) 0 0/20px 20px;border:1px solid var(--line);border-radius:8px;overflow:hidden;max-width:100%;}
+#view{display:block;max-width:100%;image-rendering:pixelated;}
+.tabs{display:flex;gap:4px;}
+.tabs button.on{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:bold;}
+#report{width:100%;max-width:560px;background:var(--bg2);border:1px solid var(--line);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;}
+#report h3{font-size:12px;color:var(--ac);}
+.rrow{display:flex;justify-content:space-between;font-size:12px;gap:8px;}
+.rrow .v{font-weight:bold;}
+.v.bad{color:var(--err);}
+.v.good{color:var(--ac);}
+#opt{width:290px;background:var(--bg2);border-left:1px solid var(--line);padding:10px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;}
+.box{border:1px solid var(--line);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px;background:var(--bg);}
+.box h3{font-size:12px;color:var(--ac);}
+.row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.row label{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--tx2);}
+.row input[type=range]{flex:1;min-width:60px;}
+.small{font-size:11px;color:var(--tx2);line-height:1.5;}
+#log{max-height:120px;overflow-y:auto;font-size:11px;color:var(--tx2);white-space:pre-wrap;}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ac);color:#fff;padding:9px 18px;border-radius:20px;font-weight:bold;display:none;z-index:99;max-width:80%;text-align:center;}
+</style>
+</head>
+<body>
+<header>
+  <h1>🩹 LINEスタンプ 透過漏れチェッカー</h1>
+  <button class="primary" id="btnLoad">📁 画像を読み込む（PNG/APNG・ZIP可）</button>
+  <select id="kind">
+    <option value="anim">アニメーションスタンプ (320×270)</option>
+    <option value="still">通常スタンプ (370×320)</option>
+    <option value="free">サイズチェックなし</option>
+  </select>
+  <span class="sp"></span>
+  <button class="primary" id="btnFixAll">🩹 全部まとめて修正</button>
+  <button class="primary" id="btnZip">📦 修正版をZIPで保存</button>
+</header>
+<main>
+  <aside id="side">
+    <div class="hd"><span>ファイル</span><span id="cnt" class="small">0件</span></div>
+    <div id="list"></div>
+  </aside>
+  <section id="center">
+    <div class="tabs">
+      <button id="tabOrig" class="on">元の画像</button>
+      <button id="tabMark">🔴 問題箇所</button>
+      <button id="tabFixed">✅ 修正後</button>
+    </div>
+    <div id="viewWrap"><canvas id="view" width="320" height="270"></canvas></div>
+    <div id="report">
+      <h3>診断結果</h3>
+      <div id="reportBody" class="small">画像を読み込んでください。</div>
+    </div>
+  </section>
+  <aside id="opt">
+    <div class="box">
+      <h3>🩹 修正の設定</h3>
+      <div class="row"><label style="flex:1"><input type="checkbox" id="optBg" checked> <b>背景を自動判定して完全に透明化（最も効く）</b></label></div>
+      <div class="row"><label style="flex:1">前景とみなす濃さ α≥ <input type="range" id="bgTh" min="64" max="250" value="200"><span class="small" id="bgThShow">200</span></label></div>
+      <div class="row"><label style="flex:1"><input type="checkbox" id="optThresh" checked> 薄い残りを完全透明にする</label></div>
+      <div class="row"><label style="flex:1">しきい値 α≤ <input type="range" id="thVal" min="1" max="64" value="16"><span class="small" id="thShow">16</span></label></div>
+      <div class="row"><label style="flex:1"><input type="checkbox" id="optDespill" checked> 白フチ（白ハロー）を除去する</label></div>
+      <div class="row"><label style="flex:1"><input type="checkbox" id="optClearRGB" checked> 透明部分の色データを消す</label></div>
+      <div class="row"><label style="flex:1"><input type="checkbox" id="optEdge"> 外周1pxを強制的に透明にする</label></div>
+      <div class="small">※「白フチ除去」は、白背景の上で合成されてしまった半透明ピクセルの色を計算で元に戻します（LINEで最も多い不合格원因）。</div>
+    </div>
+    <div class="box">
+      <h3>📏 LINE規格チェック</h3>
+      <div class="small" id="specNote">アニメスタンプ：スタンプ320×270 / メイン240×240 / タブ96×74・APNGは1ファイル300KB以下</div>
+    </div>
+    <div class="box">
+      <h3>📋 ログ</h3>
+      <div id="log"></div>
+    </div>
+  </aside>
+</main>
+<input type="file" id="file" accept=".png,.apng,.zip" multiple hidden>
+<div id="toast"></div>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const state={files:[],cur:0,view:"orig"};
+function toast(m,ms=2400){const t=$("toast");t.textContent=m;t.style.display="block";clearTimeout(t._t);t._t=setTimeout(()=>t.style.display="none",ms);}
+function log(m){$("log").textContent+=m+"\n";$("log").scrollTop=1e9;}
+
+/* ============ 読み込み ============ */
+$("btnLoad").onclick=()=>$("file").click();
+$("file").addEventListener("change",async e=>{
+  const fs=[...e.target.files]; e.target.value="";
+  if(!fs.length) return;
+  state.files=[];
+  for(const f of fs){
+    if(/\.zip$/i.test(f.name)){
+      try{
+        const zip=await JSZip.loadAsync(await f.arrayBuffer());
+        const names=Object.keys(zip.files).filter(n=>/\.(png|apng)$/i.test(n)&&!zip.files[n].dir).sort();
+        for(const n of names){
+          const buf=await zip.files[n].async("arraybuffer");
+          addFile(n.split("/").pop(), buf);
+        }
+      }catch(err){ log("ZIP読込失敗: "+f.name+" "+err.message); }
+    } else {
+      addFile(f.name, await f.arrayBuffer());
+    }
+  }
+  rebuild(); if(state.files.length){ select(0); }
+  toast(state.files.length+"件を読み込みました");
+});
+function addFile(name, buf){
+  try{
+    const png=UPNG.decode(buf);
+    const frames=UPNG.toRGBA8(png).map(ab=>new Uint8Array(ab));
+    state.files.push({
+      name, w:png.width, h:png.height, frames,
+      delays:(png.frames&&png.frames.length)?png.frames.map(fr=>fr.delay||100):[100],
+      isAnim:frames.length>1, origBytes:buf.byteLength,
+      fixed:null, diag:null
+    });
+  }catch(err){ log("読込失敗: "+name+"（"+err.message+"）"); }
+}
+
+/* ============ 診断 ============ */
+// 外周から、alpha<fgTh のピクセルを辿って「背景」領域を特定する
+function floodBackground(px,W,H,fgTh){
+  const bg=new Uint8Array(W*H);
+  const st=new Int32Array(W*H); let sp=0;
+  const push=p=>{ if(!bg[p] && px[p*4+3]<fgTh){ bg[p]=1; st[sp++]=p; } };
+  for(let x=0;x<W;x++){ push(x); push((H-1)*W+x); }
+  for(let y=0;y<H;y++){ push(y*W); push(y*W+W-1); }
+  while(sp>0){
+    const p=st[--sp];
+    const x=p%W, y=(p-x)/W;
+    if(x>0) push(p-1);
+    if(x<W-1) push(p+1);
+    if(y>0) push(p-W);
+    if(y<H-1) push(p+W);
+  }
+  return bg;
+}
+function scanLeak(frames,W,H,fgTh){
+  let whiteHalo=0,faint=0,ghostRGB=0,bgLeak=0,opaque=0;
+  for(const px of frames){
+    const bg=floodBackground(px,W,H,fgTh);
+    for(let p=0;p<W*H;p++){
+      const i=p*4, a=px[i+3];
+      if(a===255){opaque++;continue;}
+      if(a===0){ if(px[i]||px[i+1]||px[i+2]) ghostRGB++; continue; }
+      if(bg[p]) bgLeak++;                 // 背景なのに透明でない＝これがLINEの言う「透過漏れ」
+      if(a<=16) faint++;
+      if(bg[p]&&px[i]>200&&px[i+1]>200&&px[i+2]>200) whiteHalo++;
+    }
+  }
+  return {whiteHalo,faint,ghostRGB,bgLeak,opaque};
+}
+function diagnose(f){
+  const fgTh=+$("bgTh").value;
+  const r=scanLeak(f.frames,f.w,f.h,fgTh);
+  const spec=checkSpec(f);
+  f.diag={...r,spec};
+  f.diag.ng = (r.bgLeak>0||r.faint>0||r.ghostRGB>0||spec.sizeNG||spec.bytesNG||spec.frameNG||spec.durNG||spec.animNG);
+  return f.diag;
+}
+function checkSpec(f){
+  const kind=$("kind").value;
+  const nm=f.name.toLowerCase();
+  const role = nm.startsWith("main")?"main" : nm.startsWith("tab")?"tab" : "stamp";
+  let want=null;
+  if(kind==="anim") want = role==="main"?[240,240] : role==="tab"?[96,74] : [320,270];
+  else if(kind==="still") want = role==="main"?[240,240] : role==="tab"?[96,74] : [370,320];
+  const sizeNG = want ? (f.w!==want[0]||f.h!==want[1]) : false;
+  const dur = f.delays.reduce((a,b)=>a+b,0);
+  let frameNG=false, durNG=false, animNG=false;
+  if(kind==="anim"){
+    if(role==="tab"){
+      animNG = f.isAnim;                    // タブ画像は静止PNGでなければNG
+    } else {
+      animNG = !f.isAnim;                   // スタンプ・メインはAPNG必須
+      frameNG = f.isAnim && (f.frames.length<5 || f.frames.length>20);
+      durNG   = f.isAnim && (dur<1000 || dur>4000);
+    }
+  }
+  const bytesNG = (kind==="anim" && f.isAnim && f.origBytes>300*1024);
+  return {want,sizeNG,bytesNG,frameNG,durNG,animNG,dur,role};
+}
+
+/* ============ 修正 ============ */
+function fixFile(f){
+  const th=+$("thVal").value, fgTh=+$("bgTh").value;
+  const useBg=$("optBg").checked, useTh=$("optThresh").checked, useDes=$("optDespill").checked;
+  const useClr=$("optClearRGB").checked, useEdge=$("optEdge").checked;
+  const W=f.w,H=f.h;
+  f.fixed=f.frames.map(src=>{
+    const px=new Uint8Array(src);
+    if(useEdge){
+      for(let x=0;x<W;x++){ for(const y of [0,H-1]){ const i=(y*W+x)*4; px[i+3]=0; } }
+      for(let y=0;y<H;y++){ for(const x of [0,W-1]){ const i=(y*W+x)*4; px[i+3]=0; } }
+    }
+    // 背景（外周から連結している領域）を丸ごと完全透明にする
+    if(useBg){
+      const bg=floodBackground(px,W,H,fgTh);
+      for(let p=0;p<W*H;p++) if(bg[p]){ const i=p*4; px[i]=px[i+1]=px[i+2]=px[i+3]=0; }
+    }
+    for(let i=0;i<px.length;i+=4){
+      const a=px[i+3];
+      if(a===0){ if(useClr){px[i]=px[i+1]=px[i+2]=0;} continue; }
+      if(useTh && a<=th){ px[i+3]=0; if(useClr){px[i]=px[i+1]=px[i+2]=0;} continue; }
+      if(useDes && a<255){
+        // 白背景で合成された色を元に戻す: fg = (c - 255*(1-α)) / α
+        const af=a/255, inv=255*(1-af);
+        for(let k=0;k<3;k++){
+          const v=(px[i+k]-inv)/af;
+          px[i+k]=v<0?0:(v>255?255:Math.round(v));
+        }
+      }
+    }
+    return px;
+  });
+  diagnoseFixed(f);
+  return f.fixed;
+}
+function diagnoseFixed(f){
+  f.fixedDiag=scanLeak(f.fixed,f.w,f.h,+$("bgTh").value);
+}
+
+/* ============ 描画 ============ */
+function pxToCanvas(px,w,h){
+  const c=document.createElement("canvas");c.width=w;c.height=h;
+  c.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(px),w,h),0,0);
+  return c;
+}
+function markCanvas(f){
+  const px=f.frames[0],w=f.w,h=f.h;
+  const bg=floodBackground(px,w,h,+$("bgTh").value);
+  const out=new Uint8ClampedArray(px.length);
+  for(let p=0;p<w*h;p++){
+    const i=p*4, a=px[i+3];
+    let bad=false;
+    if(a>0 && bg[p]) bad=true;                       // 背景に残っている＝透過漏れ
+    if(a>0 && a<=16) bad=true;                       // ごく薄い残り
+    if(a===0&&(px[i]||px[i+1]||px[i+2])) bad=true;   // 透明部の色残り
+    if(bad){ out[i]=255;out[i+1]=40;out[i+2]=70;out[i+3]=255; }
+    else { out[i]=px[i];out[i+1]=px[i+1];out[i+2]=px[i+2];out[i+3]=Math.min(px[i+3],60); }
+  }
+  const c=document.createElement("canvas");c.width=w;c.height=h;
+  c.getContext("2d").putImageData(new ImageData(out,w,h),0,0);
+  return c;
+}
+function draw(){
+  const f=state.files[state.cur]; if(!f) return;
+  const v=$("view"); v.width=f.w; v.height=f.h;
+  const g=v.getContext("2d"); g.clearRect(0,0,f.w,f.h);
+  let c;
+  if(state.view==="mark") c=markCanvas(f);
+  else if(state.view==="fixed"&&f.fixed) c=pxToCanvas(f.fixed[0],f.w,f.h);
+  else c=pxToCanvas(f.frames[0],f.w,f.h);
+  g.drawImage(c,0,0);
+  showReport(f);
+}
+function showReport(f){
+  const d=f.diag||diagnose(f);
+  const s=d.spec;
+  const rows=[];
+  rows.push(["サイズ", `${f.w}×${f.h}` + (s.want?`（規定 ${s.want[0]}×${s.want[1]}）`:""), s.sizeNG]);
+  rows.push(["形式", f.isAnim?"APNG（アニメ）":"PNG（静止画）", s.animNG]);
+  if($("kind").value==="anim" && s.role!=="tab"){
+    rows.push(["フレーム数", f.frames.length+"コマ（規定 5〜20）", s.frameNG]);
+    rows.push(["再生時間", (s.dur/1000).toFixed(2)+"秒（規定 1〜4秒）", s.durNG]);
+  }
+  rows.push(["元のファイルサイズ", Math.round(f.origBytes/1024)+"KB（上限300KB）", s.bytesNG]);
+  if(f.outBytes!=null) rows.push(["書き出し後サイズ", Math.round(f.outBytes/1024)+"KB"+(f.outCnum?`・${f.outCnum}色`:"・ロスレス"), f.outBytes>300*1024&&$("kind").value==="anim"]);
+  rows.push(["背景の透過漏れ", d.bgLeak+"px", d.bgLeak>0]);
+  rows.push(["└ うち白いもの", d.whiteHalo+"px", d.whiteHalo>0]);
+  rows.push(["薄い残り（α≤16）", d.faint+"px", d.faint>0]);
+  rows.push(["透明部の色残り", d.ghostRGB+"px", d.ghostRGB>0]);
+  let html=rows.map(([k,v,bad])=>`<div class="rrow"><span>${k}</span><span class="v ${bad?"bad":"good"}">${bad?"⚠ ":"✓ "}${v}</span></div>`).join("");
+  if(f.fixedDiag){
+    const fd=f.fixedDiag;
+    const ok=(fd.bgLeak===0&&fd.faint===0&&fd.ghostRGB===0);
+    html+=`<div class="rrow" style="margin-top:6px;border-top:1px solid var(--line);padding-top:6px">
+      <span>修正後</span><span class="v ${ok?"good":"bad"}">${ok?"✅ 透過漏れなし（申請OK）":`⚠ 残り 背景${fd.bgLeak}/薄${fd.faint}/色${fd.ghostRGB}`}</span></div>`;
+  }
+  $("reportBody").innerHTML=html;
+}
+function rebuild(){
+  const L=$("list"); L.innerHTML="";
+  state.files.forEach((f,i)=>{
+    diagnose(f);
+    const d=document.createElement("div");
+    d.className="fitem"+(i===state.cur?" sel":"");
+    const c=pxToCanvas(f.frames[0],f.w,f.h);
+    const tc=document.createElement("canvas"); tc.width=44;tc.height=38;
+    tc.getContext("2d").drawImage(c,0,0,44,38);
+    const nm=document.createElement("span"); nm.className="nm"; nm.textContent=f.name;
+    const b=document.createElement("span");
+    const fdNG=f.fixedDiag && (f.fixedDiag.bgLeak||f.fixedDiag.faint||f.fixedDiag.ghostRGB);
+    b.className="badge "+(f.fixedDiag?(fdNG?"ng":"ok"):(f.diag.ng?"ng":"ok"));
+    b.textContent=f.fixedDiag?(fdNG?"要確認":"修正済"):(f.diag.ng?"NG":"OK");
+    d.append(tc,nm,b);
+    d.onclick=()=>select(i);
+    L.appendChild(d);
+    f._el=d;
+  });
+  $("cnt").textContent=state.files.length+"件";
+}
+function select(i){
+  state.cur=i;
+  state.files.forEach((f,k)=>f._el&&f._el.classList.toggle("sel",k===i));
+  draw();
+}
+$("tabOrig").onclick=()=>{state.view="orig";setTab();draw();};
+$("tabMark").onclick=()=>{state.view="mark";setTab();draw();};
+$("tabFixed").onclick=()=>{state.view="fixed";setTab();draw();};
+function setTab(){
+  $("tabOrig").className=state.view==="orig"?"on":"";
+  $("tabMark").className=state.view==="mark"?"on":"";
+  $("tabFixed").className=state.view==="fixed"?"on":"";
+}
+["thVal","bgTh","optBg","optThresh","optDespill","optClearRGB","optEdge"].forEach(id=>{
+  $(id).addEventListener("input",()=>{
+    $("thShow").textContent=$("thVal").value;
+    $("bgThShow").textContent=$("bgTh").value;
+  });
+});
+$("kind").addEventListener("change",()=>{
+  $("specNote").textContent = $("kind").value==="anim"
+    ? "アニメスタンプ：スタンプ320×270 / メイン240×240 / タブ96×74・APNGは1ファイル300KB以下"
+    : $("kind").value==="still" ? "通常スタンプ：スタンプ370×320 / メイン240×240 / タブ96×74"
+    : "サイズチェックは行いません。";
+  state.files.forEach(f=>diagnose(f)); rebuild(); draw();
+});
+
+/* ============ 一括修正・書き出し ============ */
+$("btnFixAll").onclick=()=>{
+  if(!state.files.length){ toast("先に画像を読み込んでください"); return; }
+  let allOK=true;
+  state.files.forEach(f=>{
+    fixFile(f);
+    const fd=f.fixedDiag;
+    if(fd.bgLeak||fd.faint||fd.ghostRGB) allOK=false;
+    log(`${f.name}: 背景${f.diag.bgLeak}→${fd.bgLeak} / 薄${f.diag.faint}→${fd.faint} / 色${f.diag.ghostRGB}→${fd.ghostRGB}`);
+  });
+  state.view="fixed"; setTab(); rebuild(); draw();
+  toast(allOK?"✅ 全ファイルの透過漏れを修正しました":"修正しました（一部に残りあり・ログ参照）");
+};
+/* ===== LINE互換APNGエンコーダ（各フレームをフルフレームで書く厳密版） ===== */
+function crc32(buf){
+  let t=crc32.t;
+  if(!t){
+    t=crc32.t=new Uint32Array(256);
+    for(let n=0;n<256;n++){ let c=n; for(let k=0;k<8;k++) c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1); t[n]=c>>>0; }
+  }
+  let crc=0xFFFFFFFF;
+  for(let i=0;i<buf.length;i++) crc=t[(crc^buf[i])&0xFF]^(crc>>>8);
+  return (crc^0xFFFFFFFF)>>>0;
+}
+function pngChunk(type,data){
+  const len=data.length, out=new Uint8Array(12+len), dv=new DataView(out.buffer);
+  dv.setUint32(0,len);
+  for(let i=0;i<4;i++) out[4+i]=type.charCodeAt(i);
+  out.set(data,8);
+  dv.setUint32(8+len, crc32(out.subarray(4,8+len)));
+  return out;
+}
+function deflateFrame(px,W,H){
+  const raw=new Uint8Array(H*(1+W*4));
+  let o=0;
+  for(let y=0;y<H;y++){ raw[o++]=0; raw.set(px.subarray(y*W*4,(y+1)*W*4),o); o+=W*4; }
+  return pako.deflate(raw,{level:9});
+}
+// LINEは「再生時間×ループ回数＝合計4秒以内」。無限ループ(0)は不可なので回数を明示する
+function playsFor(durMs){
+  if(!durMs) return 1;
+  return Math.max(1, Math.floor(4000/durMs));
+}
+// frames: Uint8Array(RGBA)[] / delays: ms[]
+function encodeAPNGStrict(frames,W,H,delays,plays){
+  const parts=[];
+  parts.push(new Uint8Array([0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A]));
+  const ihdr=new Uint8Array(13), d1=new DataView(ihdr.buffer);
+  d1.setUint32(0,W); d1.setUint32(4,H);
+  ihdr[8]=8;   // bit depth
+  ihdr[9]=6;   // color type 6 = RGBA
+  ihdr[10]=0; ihdr[11]=0; ihdr[12]=0;
+  parts.push(pngChunk("IHDR",ihdr));
+  const anim=frames.length>1;
+  let seq=0;
+  if(anim){
+    const actl=new Uint8Array(8), d2=new DataView(actl.buffer);
+    d2.setUint32(0,frames.length);
+    d2.setUint32(4, plays||1);    // ループ回数を明示（LINEは0=無限を認めない）
+    parts.push(pngChunk("acTL",actl));
+  }
+  frames.forEach((px,idx)=>{
+    const comp=deflateFrame(px,W,H);
+    if(anim){
+      const fctl=new Uint8Array(26), d3=new DataView(fctl.buffer);
+      d3.setUint32(0,seq++);
+      d3.setUint32(4,W); d3.setUint32(8,H);   // 常にフルフレーム
+      d3.setUint32(12,0); d3.setUint32(16,0); // オフセットなし
+      const ms=Math.max(10,Math.round(delays[idx]||100));
+      d3.setUint16(20,ms); d3.setUint16(22,1000); // delay = ms/1000秒
+      fctl[24]=0;  // dispose_op = NONE
+      fctl[25]=0;  // blend_op   = SOURCE（完全置換：透過も正しく反映）
+      parts.push(pngChunk("fcTL",fctl));
+    }
+    if(idx===0){
+      parts.push(pngChunk("IDAT",comp));
+    }else{
+      const fdat=new Uint8Array(4+comp.length);
+      new DataView(fdat.buffer).setUint32(0,seq++);
+      fdat.set(comp,4);
+      parts.push(pngChunk("fdAT",fdat));
+    }
+  });
+  parts.push(pngChunk("IEND",new Uint8Array(0)));
+  let total=0; parts.forEach(p=>total+=p.length);
+  const out=new Uint8Array(total); let o=0;
+  parts.forEach(p=>{out.set(p,o); o+=p.length;});
+  return out.buffer;
+}
+// LINEの上限(既定300KB)に収まるまで、自動で段階的に減色して書き出す
+function encodePNG(f, maxBytes){
+  const durMs=f.delays.reduce((a,b)=>a+b,0);
+  const plays=playsFor(durMs);
+  let buf=encodeAPNGStrict(f.fixed, f.w, f.h, f.delays, plays);
+  let used=0;
+  if(maxBytes && buf.byteLength>maxBytes){
+    // 透過を壊さずに色階調だけ落として圧縮率を上げる
+    for(const lv of [32,16,8]){
+      const q=f.fixed.map(px=>{
+        const o=new Uint8Array(px); const step=256/lv;
+        for(let i=0;i<o.length;i+=4){
+          if(o[i+3]===0) continue;
+          for(let k=0;k<3;k++) o[i+k]=Math.min(255,Math.round(o[i+k]/step)*step);
+        }
+        return o;
+      });
+      const t=encodeAPNGStrict(q, f.w, f.h, f.delays, plays);
+      buf=t; used=lv;
+      if(t.byteLength<=maxBytes) break;
+    }
+  }
+  return {buf,cnum:used};
+}
+$("btnZip").onclick=async ()=>{
+  if(!state.files.length){ toast("先に画像を読み込んでください"); return; }
+  const notFixed=state.files.filter(f=>!f.fixed);
+  if(notFixed.length){ toast("先に「全部まとめて修正」を押してください"); return; }
+  const zip=new JSZip();
+  let over=0;
+  const limit=($("kind").value==="anim") ? 300*1024 : 0;
+  $("btnZip").disabled=true; $("btnFixAll").disabled=true;
+  for(const f of state.files){
+    log(`書き出し中… ${f.name}`);
+    await new Promise(r=>setTimeout(r,0));       // 画面を固まらせない
+    const {buf,cnum}=encodePNG(f, limit);
+    if(limit && buf.byteLength>limit) over++;
+    f.outBytes=buf.byteLength; f.outCnum=cnum;
+    zip.file(f.name, buf);
+    const kb=Math.round(buf.byteLength/1024);
+    log(`  → ${kb}KB${cnum?`（${cnum}色に圧縮）`:"（ロスレス）"}${limit&&buf.byteLength>limit?" ⚠300KB超":""}`);
+  }
+  $("btnZip").disabled=false; $("btnFixAll").disabled=false;
+  rebuild(); draw();
+  const blob=await zip.generateAsync({type:"blob"});
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(blob); a.download="LINEスタンプ_透過修正済み.zip";
+  document.body.appendChild(a); a.click();
+  setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},5000);
+  toast(over? `保存しました（⚠${over}件が300KB超・要削減）` : "✅ 修正版ZIPを保存しました");
+};
+window.tool={state,diagnose,fixFile,addFile,rebuild,select,encodePNG};
+</script>
+</body>
+</html>
