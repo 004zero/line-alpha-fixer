@@ -82,6 +82,7 @@ main{flex:1;display:flex;min-height:0;}
       <button id="tabFixed">✅ 修正後</button>
     </div>
     <div id="viewWrap"><canvas id="view" width="320" height="270"></canvas></div>
+    <div class="small">🔴 背景の透過漏れ・色残り　🟠 イラスト内部の透過（「問題箇所」タブは全フレームを重ねて表示）</div>
     <div id="report">
       <h3>診断結果</h3>
       <div id="reportBody" class="small">画像を読み込んでください。</div>
@@ -90,14 +91,18 @@ main{flex:1;display:flex;min-height:0;}
   <aside id="opt">
     <div class="box">
       <h3>🩹 修正の設定</h3>
-      <div class="row"><label style="flex:1"><input type="checkbox" id="optBg" checked> <b>背景を自動判定して完全に透明化（最も効く）</b></label></div>
+      <div class="row"><label style="flex:1"><input type="checkbox" id="optBg" checked> <b>背景を完全透明化（囲まれた背景・にじみ含む）</b></label></div>
       <div class="row"><label style="flex:1">前景とみなす濃さ α≥ <input type="range" id="bgTh" min="64" max="250" value="200"><span class="small" id="bgThShow">200</span></label></div>
+      <div class="row"><label style="flex:1">にじみ除去の範囲 <input type="range" id="expandK" min="0" max="24" value="8"><span class="small" id="expandKShow">8</span>px</label></div>
+      <div class="row"><label style="flex:1">フチに残すぼかし <input type="range" id="fringeW" min="0" max="4" value="2"><span class="small" id="fringeWShow">2</span>px</label></div>
+      <div class="row"><label style="flex:1"><input type="checkbox" id="optSolidify" checked> <b>イラスト内部の半透明・穴を不透明化（白と合成）</b></label></div>
+      <div class="row"><label style="flex:1"><input type="checkbox" id="optSpeck" checked> 背景に浮いた白い不透明ゴミを除去</label></div>
       <div class="row"><label style="flex:1"><input type="checkbox" id="optThresh" checked> 薄い残りを完全透明にする</label></div>
       <div class="row"><label style="flex:1">しきい値 α≤ <input type="range" id="thVal" min="1" max="64" value="16"><span class="small" id="thShow">16</span></label></div>
       <div class="row"><label style="flex:1"><input type="checkbox" id="optDespill" checked> 白フチ（白ハロー）を除去する</label></div>
       <div class="row"><label style="flex:1"><input type="checkbox" id="optClearRGB" checked> 透明部分の色データを消す</label></div>
       <div class="row"><label style="flex:1"><input type="checkbox" id="optEdge"> 外周1pxを強制的に透明にする</label></div>
-      <div class="small">※「白フチ除去」は、白背景の上で合成されてしまった半透明ピクセルの色を計算で元に戻します（LINEで最も多い不合格원因）。</div>
+      <div class="small">※LINEの不合格2大原因に対応：<b>「背景の透過漏れ」</b>はハート等で囲まれた背景やにじみも全フレーム除去、<b>「イラスト内部の透過」</b>は水彩の半透明部分・穴を白と合成して不透明化します。</div>
     </div>
     <div class="box">
       <h3>📏 LINE規格チェック</h3>
@@ -154,45 +159,148 @@ function addFile(name, buf){
   }catch(err){ log("読込失敗: "+name+"（"+err.message+"）"); }
 }
 
-/* ============ 診断 ============ */
-// 外周から、alpha<fgTh のピクセルを辿って「背景」領域を特定する
-function floodBackground(px,W,H,fgTh){
-  const bg=new Uint8Array(W*H);
-  const st=new Int32Array(W*H); let sp=0;
-  const push=p=>{ if(!bg[p] && px[p*4+3]<fgTh){ bg[p]=1; st[sp++]=p; } };
-  for(let x=0;x<W;x++){ push(x); push((H-1)*W+x); }
-  for(let y=0;y<H;y++){ push(y*W); push(y*W+W-1); }
-  while(sp>0){
-    const p=st[--sp];
-    const x=p%W, y=(p-x)/W;
-    if(x>0) push(p-1);
-    if(x<W-1) push(p+1);
-    if(y>0) push(p-W);
-    if(y<H-1) push(p+W);
-  }
-  return bg;
+/* ============ 診断（高精度フレーム分類） ============ */
+// 各ピクセルを分類する:
+//   1=背景（完全透明化する） 2=境界のアンチエイリアス（半透明のまま残す）
+//   3=イラスト内部の半透明・穴（不透明化する） 4=前景（α≥しきい値）
+const T_CORE=40;       // 外周フラッドで「確実に背景」とみなすα
+const POCKET_MEAN=48;  // 囲まれた領域を背景ポケットとみなす平均α
+const SPECK_AREA=64;   // 白ゴミとみなす最大面積(px)
+const SPECK_WHITE=230; // 白ゴミとみなす明るさ（RGB最小値の平均）
+function getOpts(){
+  return {sTh:+$("bgTh").value, expandK:+$("expandK").value, fringeW:+$("fringeW").value, speck:$("optSpeck").checked};
 }
-function scanLeak(frames,W,H,fgTh){
-  let whiteHalo=0,faint=0,ghostRGB=0,bgLeak=0,opaque=0;
-  for(const px of frames){
-    const bg=floodBackground(px,W,H,fgTh);
-    for(let p=0;p<W*H;p++){
-      const i=p*4, a=px[i+3];
-      if(a===255){opaque++;continue;}
-      if(a===0){ if(px[i]||px[i+1]||px[i+2]) ghostRGB++; continue; }
-      if(bg[p]) bgLeak++;                 // 背景なのに透明でない＝これがLINEの言う「透過漏れ」
-      if(a<=16) faint++;
-      if(bg[p]&&px[i]>200&&px[i+1]>200&&px[i+2]>200) whiteHalo++;
+function classifyFrame(px,W,H,opt){
+  const N=W*H, sTh=opt.sTh;
+  const solid=new Uint8Array(N), bg=new Uint8Array(N);
+  for(let p=0;p<N;p++) if(px[p*4+3]>=sTh) solid[p]=1;
+  const st=new Int32Array(N); let sp=0;
+  // 1) 外周から α<T_CORE の連結領域＝確実な背景（外周セル自体は前景でなければ種にする）
+  const seed=p=>{ if(!bg[p]&&!solid[p]){ bg[p]=1; st[sp++]=p; } };
+  for(let x=0;x<W;x++){ seed(x); seed((H-1)*W+x); }
+  for(let y=0;y<H;y++){ seed(y*W); seed(y*W+W-1); }
+  const grow=p=>{ if(!bg[p]&&!solid[p]&&px[p*4+3]<T_CORE){ bg[p]=1; st[sp++]=p; } };
+  while(sp>0){
+    const p=st[--sp], x=p%W;
+    if(x>0)grow(p-1); if(x<W-1)grow(p+1); if(p>=W)grow(p-W); if(p<N-W)grow(p+W);
+  }
+  // 2) 背景から expandK px まで、薄いにじみ（α<sTh）を背景側に取り込む
+  let cur=[];
+  for(let p=0;p<N;p++) if(bg[p]) cur.push(p);
+  for(let k=0;k<opt.expandK&&cur.length;k++){
+    const nx=[];
+    for(const p of cur){
+      const x=p%W;
+      if(x>0&&!bg[p-1]&&!solid[p-1]){bg[p-1]=1;nx.push(p-1);}
+      if(x<W-1&&!bg[p+1]&&!solid[p+1]){bg[p+1]=1;nx.push(p+1);}
+      if(p>=W&&!bg[p-W]&&!solid[p-W]){bg[p-W]=1;nx.push(p-W);}
+      if(p<N-W&&!bg[p+W]&&!solid[p+W]){bg[p+W]=1;nx.push(p+W);}
+    }
+    cur=nx;
+  }
+  // 3) 残った囲まれ領域を判定：ほぼ透明→背景ポケット / 半透明が主→イラスト内部
+  const cls=new Uint8Array(N);
+  for(let p=0;p<N;p++) cls[p]= solid[p]?4 : (bg[p]?1:0);
+  const comp=[];
+  for(let p0=0;p0<N;p0++){
+    if(cls[p0]!==0) continue;
+    comp.length=0; comp.push(p0); cls[p0]=9;
+    let head=0, sumA=0;
+    while(head<comp.length){
+      const p=comp[head++]; sumA+=px[p*4+3];
+      const x=p%W;
+      if(x>0&&cls[p-1]===0){cls[p-1]=9;comp.push(p-1);}
+      if(x<W-1&&cls[p+1]===0){cls[p+1]=9;comp.push(p+1);}
+      if(p>=W&&cls[p-W]===0){cls[p-W]=9;comp.push(p-W);}
+      if(p<N-W&&cls[p+W]===0){cls[p+W]=9;comp.push(p+W);}
+    }
+    const v=(sumA/comp.length<=POCKET_MEAN)?1:3;
+    for(const p of comp){ cls[p]=v; if(v===1) bg[p]=1; }
+  }
+  // 4) 背景に浮いた白い不透明ゴミ（小さい・白い・周囲がすべて背景）を背景扱いにする
+  if(opt.speck){
+    const seen=new Uint8Array(N);
+    for(let p0=0;p0<N;p0++){
+      if(!solid[p0]||seen[p0]) continue;
+      comp.length=0; comp.push(p0); seen[p0]=1;
+      let head=0, sumW=0, isolated=true;
+      while(head<comp.length){
+        const p=comp[head++], i=p*4;
+        sumW+=Math.min(px[i],px[i+1],px[i+2]);
+        const x=p%W;
+        for(const q of [x>0?p-1:-1, x<W-1?p+1:-1, p>=W?p-W:-1, p<N-W?p+W:-1]){
+          if(q<0) continue;
+          if(solid[q]){ if(!seen[q]){seen[q]=1;comp.push(q);} }
+          else if(cls[q]!==1) isolated=false;
+        }
+      }
+      if(isolated&&comp.length<=SPECK_AREA&&sumW/comp.length>=SPECK_WHITE){
+        for(const p of comp){ cls[p]=1; bg[p]=1; solid[p]=0; }
+      }
     }
   }
-  return {whiteHalo,faint,ghostRGB,bgLeak,opaque};
+  // 5) 境界の両側 fringeW px はアンチエイリアスとして残す
+  if(opt.fringeW>0){
+    let curO=[];
+    for(let p=0;p<N;p++) if(cls[p]===3||cls[p]===4) curO.push(p);
+    for(let k=0;k<opt.fringeW&&curO.length;k++){
+      const nx=[];
+      for(const p of curO){
+        const x=p%W;
+        for(const q of [x>0?p-1:-1, x<W-1?p+1:-1, p>=W?p-W:-1, p<N-W?p+W:-1]){
+          if(q>=0&&cls[q]===1&&px[q*4+3]>0){ cls[q]=2; nx.push(q); }
+        }
+      }
+      curO=nx;
+    }
+    let curI=[];
+    for(let p=0;p<N;p++) if(cls[p]===1||cls[p]===2) curI.push(p);
+    for(let k=0;k<opt.fringeW&&curI.length;k++){
+      const nx=[];
+      for(const p of curI){
+        const x=p%W;
+        for(const q of [x>0?p-1:-1, x<W-1?p+1:-1, p>=W?p-W:-1, p<N-W?p+W:-1]){
+          if(q>=0&&px[q*4+3]>0&&px[q*4+3]<255&&(cls[q]===3||cls[q]===4)){ cls[q]=2; nx.push(q); }
+        }
+      }
+      curI=nx;
+    }
+  }
+  return cls;
+}
+function scanFrames(frames,W,H,opt){
+  let bgLeak=0,whiteHalo=0,faint=0,ghostRGB=0,inner=0;
+  const badBg=[], badIn=[];
+  frames.forEach((px,fi)=>{
+    const cls=classifyFrame(px,W,H,opt);
+    let fb=0,fin=0;
+    for(let p=0;p<W*H;p++){
+      const i=p*4, a=px[i+3];
+      if(a===0){ if(px[i]||px[i+1]||px[i+2]) ghostRGB++; continue; }
+      if(cls[p]===1){
+        fb++;
+        if(a<=16) faint++;
+        if(px[i]>200&&px[i+1]>200&&px[i+2]>200) whiteHalo++;
+      } else if(cls[p]===3||(cls[p]===4&&a<255)) fin++;
+    }
+    bgLeak+=fb; inner+=fin;
+    if(fb) badBg.push(String(fi+1).padStart(2,"0"));
+    if(fin) badIn.push(String(fi+1).padStart(2,"0"));
+  });
+  return {bgLeak,whiteHalo,faint,ghostRGB,inner,badBg,badIn};
 }
 function diagnose(f){
-  const fgTh=+$("bgTh").value;
-  const r=scanLeak(f.frames,f.w,f.h,fgTh);
+  const key=JSON.stringify(getOpts());
+  if(f._scanKey!==key){
+    f._scan=scanFrames(f.frames,f.w,f.h,getOpts());
+    f._scanKey=key;
+    f._markC=null;
+    if(f.fixed) f.fixedDiag=scanFrames(f.fixed,f.w,f.h,getOpts());
+  }
   const spec=checkSpec(f);
+  const r=f._scan;
   f.diag={...r,spec};
-  f.diag.ng = (r.bgLeak>0||r.faint>0||r.ghostRGB>0||spec.sizeNG||spec.bytesNG||spec.frameNG||spec.durNG||spec.animNG);
+  f.diag.ng=(r.bgLeak>0||r.inner>0||r.ghostRGB>0||spec.sizeNG||spec.bytesNG||spec.frameNG||spec.durNG||spec.animNG);
   return f.diag;
 }
 function checkSpec(f){
@@ -220,27 +328,36 @@ function checkSpec(f){
 
 /* ============ 修正 ============ */
 function fixFile(f){
-  const th=+$("thVal").value, fgTh=+$("bgTh").value;
+  const opt=getOpts(), th=+$("thVal").value;
   const useBg=$("optBg").checked, useTh=$("optThresh").checked, useDes=$("optDespill").checked;
-  const useClr=$("optClearRGB").checked, useEdge=$("optEdge").checked;
+  const useClr=$("optClearRGB").checked, useEdge=$("optEdge").checked, useSolid=$("optSolidify").checked;
   const W=f.w,H=f.h;
   f.fixed=f.frames.map(src=>{
     const px=new Uint8Array(src);
     if(useEdge){
-      for(let x=0;x<W;x++){ for(const y of [0,H-1]){ const i=(y*W+x)*4; px[i+3]=0; } }
-      for(let y=0;y<H;y++){ for(const x of [0,W-1]){ const i=(y*W+x)*4; px[i+3]=0; } }
+      for(let x=0;x<W;x++){ px[x*4+3]=0; px[((H-1)*W+x)*4+3]=0; }
+      for(let y=0;y<H;y++){ px[y*W*4+3]=0; px[(y*W+W-1)*4+3]=0; }
     }
-    // 背景（外周から連結している領域）を丸ごと完全透明にする
-    if(useBg){
-      const bg=floodBackground(px,W,H,fgTh);
-      for(let p=0;p<W*H;p++) if(bg[p]){ const i=p*4; px[i]=px[i+1]=px[i+2]=px[i+3]=0; }
-    }
-    for(let i=0;i<px.length;i+=4){
-      const a=px[i+3];
+    const cls=classifyFrame(px,W,H,opt);
+    for(let p=0;p<W*H;p++){
+      const i=p*4, a=px[i+3], c=cls[p];
+      // 背景（囲まれたポケット・にじみ・白ゴミ含む）→ 完全透明
+      if(useBg&&c===1){ px[i]=px[i+1]=px[i+2]=px[i+3]=0; continue; }
+      // イラスト内部の半透明・穴 → 白と合成して不透明化（「内部が透過」NG対策）
+      if(useSolid&&(c===3||c===4)){
+        if(a<255){
+          const af=a/255, w=255*(1-af);
+          px[i]  =Math.round(px[i]  *af+w);
+          px[i+1]=Math.round(px[i+1]*af+w);
+          px[i+2]=Math.round(px[i+2]*af+w);
+          px[i+3]=255;
+        }
+        continue;
+      }
       if(a===0){ if(useClr){px[i]=px[i+1]=px[i+2]=0;} continue; }
-      if(useTh && a<=th){ px[i+3]=0; if(useClr){px[i]=px[i+1]=px[i+2]=0;} continue; }
-      if(useDes && a<255){
-        // 白背景で合成された色を元に戻す: fg = (c - 255*(1-α)) / α
+      if(useTh&&a<=th){ px[i+3]=0; if(useClr){px[i]=px[i+1]=px[i+2]=0;} continue; }
+      if(useDes&&a<255){
+        // フチのAA: 白背景で合成された色を元に戻す fg = (c - 255*(1-α)) / α
         const af=a/255, inv=255*(1-af);
         for(let k=0;k<3;k++){
           const v=(px[i+k]-inv)/af;
@@ -254,7 +371,7 @@ function fixFile(f){
   return f.fixed;
 }
 function diagnoseFixed(f){
-  f.fixedDiag=scanLeak(f.fixed,f.w,f.h,+$("bgTh").value);
+  f.fixedDiag=scanFrames(f.fixed,f.w,f.h,getOpts());
 }
 
 /* ============ 描画 ============ */
@@ -264,20 +381,29 @@ function pxToCanvas(px,w,h){
   return c;
 }
 function markCanvas(f){
-  const px=f.frames[0],w=f.w,h=f.h;
-  const bg=floodBackground(px,w,h,+$("bgTh").value);
-  const out=new Uint8ClampedArray(px.length);
+  if(f._markC) return f._markC;
+  const w=f.w,h=f.h,opt=getOpts();
+  const leak=new Uint8Array(w*h), innr=new Uint8Array(w*h);
+  for(const px of f.frames){
+    const cls=classifyFrame(px,w,h,opt);
+    for(let p=0;p<w*h;p++){
+      const i=p*4, a=px[i+3];
+      if(a===0){ if(px[i]||px[i+1]||px[i+2]) leak[p]=1; continue; }
+      if(cls[p]===1) leak[p]=1;                              // 背景の透過漏れ（ポケット含む）
+      else if(cls[p]===3||(cls[p]===4&&a<255)) innr[p]=1;    // イラスト内部の透過
+    }
+  }
+  const base=f.frames[0];
+  const out=new Uint8ClampedArray(base.length);
   for(let p=0;p<w*h;p++){
-    const i=p*4, a=px[i+3];
-    let bad=false;
-    if(a>0 && bg[p]) bad=true;                       // 背景に残っている＝透過漏れ
-    if(a>0 && a<=16) bad=true;                       // ごく薄い残り
-    if(a===0&&(px[i]||px[i+1]||px[i+2])) bad=true;   // 透明部の色残り
-    if(bad){ out[i]=255;out[i+1]=40;out[i+2]=70;out[i+3]=255; }
-    else { out[i]=px[i];out[i+1]=px[i+1];out[i+2]=px[i+2];out[i+3]=Math.min(px[i+3],60); }
+    const i=p*4;
+    if(leak[p]){ out[i]=255;out[i+1]=40;out[i+2]=70;out[i+3]=255; }
+    else if(innr[p]){ out[i]=255;out[i+1]=150;out[i+2]=0;out[i+3]=255; }
+    else { out[i]=base[i];out[i+1]=base[i+1];out[i+2]=base[i+2];out[i+3]=Math.min(base[i+3],60); }
   }
   const c=document.createElement("canvas");c.width=w;c.height=h;
   c.getContext("2d").putImageData(new ImageData(out,w,h),0,0);
+  f._markC=c;
   return c;
 }
 function draw(){
@@ -303,16 +429,16 @@ function showReport(f){
   }
   rows.push(["元のファイルサイズ", Math.round(f.origBytes/1024)+"KB（上限300KB）", s.bytesNG]);
   if(f.outBytes!=null) rows.push(["書き出し後サイズ", Math.round(f.outBytes/1024)+"KB"+(f.outCnum?`・${f.outCnum}色`:"・ロスレス"), f.outBytes>300*1024&&$("kind").value==="anim"]);
-  rows.push(["背景の透過漏れ", d.bgLeak+"px", d.bgLeak>0]);
+  rows.push(["背景の透過漏れ", d.bgLeak+"px"+(d.bgLeak&&f.isAnim?`（フレーム ${d.badBg.join(",")}）`:""), d.bgLeak>0]);
   rows.push(["└ うち白いもの", d.whiteHalo+"px", d.whiteHalo>0]);
-  rows.push(["薄い残り（α≤16）", d.faint+"px", d.faint>0]);
+  rows.push(["イラスト内部の透過", d.inner+"px"+(d.inner&&f.isAnim?`（フレーム ${d.badIn.join(",")}）`:""), d.inner>0]);
   rows.push(["透明部の色残り", d.ghostRGB+"px", d.ghostRGB>0]);
   let html=rows.map(([k,v,bad])=>`<div class="rrow"><span>${k}</span><span class="v ${bad?"bad":"good"}">${bad?"⚠ ":"✓ "}${v}</span></div>`).join("");
   if(f.fixedDiag){
     const fd=f.fixedDiag;
-    const ok=(fd.bgLeak===0&&fd.faint===0&&fd.ghostRGB===0);
+    const ok=(fd.bgLeak===0&&fd.inner===0&&fd.ghostRGB===0);
     html+=`<div class="rrow" style="margin-top:6px;border-top:1px solid var(--line);padding-top:6px">
-      <span>修正後</span><span class="v ${ok?"good":"bad"}">${ok?"✅ 透過漏れなし（申請OK）":`⚠ 残り 背景${fd.bgLeak}/薄${fd.faint}/色${fd.ghostRGB}`}</span></div>`;
+      <span>修正後</span><span class="v ${ok?"good":"bad"}">${ok?"✅ 透過漏れ・内部透過なし（申請OK）":`⚠ 残り 背景${fd.bgLeak}/内部${fd.inner}/色${fd.ghostRGB}`}</span></div>`;
   }
   $("reportBody").innerHTML=html;
 }
@@ -327,7 +453,7 @@ function rebuild(){
     tc.getContext("2d").drawImage(c,0,0,44,38);
     const nm=document.createElement("span"); nm.className="nm"; nm.textContent=f.name;
     const b=document.createElement("span");
-    const fdNG=f.fixedDiag && (f.fixedDiag.bgLeak||f.fixedDiag.faint||f.fixedDiag.ghostRGB);
+    const fdNG=f.fixedDiag && (f.fixedDiag.bgLeak||f.fixedDiag.inner||f.fixedDiag.ghostRGB);
     b.className="badge "+(f.fixedDiag?(fdNG?"ng":"ok"):(f.diag.ng?"ng":"ok"));
     b.textContent=f.fixedDiag?(fdNG?"要確認":"修正済"):(f.diag.ng?"NG":"OK");
     d.append(tc,nm,b);
@@ -350,10 +476,15 @@ function setTab(){
   $("tabMark").className=state.view==="mark"?"on":"";
   $("tabFixed").className=state.view==="fixed"?"on":"";
 }
-["thVal","bgTh","optBg","optThresh","optDespill","optClearRGB","optEdge"].forEach(id=>{
+let _optT=null;
+["thVal","bgTh","expandK","fringeW","optBg","optSolidify","optSpeck","optThresh","optDespill","optClearRGB","optEdge"].forEach(id=>{
   $(id).addEventListener("input",()=>{
     $("thShow").textContent=$("thVal").value;
     $("bgThShow").textContent=$("bgTh").value;
+    $("expandKShow").textContent=$("expandK").value;
+    $("fringeWShow").textContent=$("fringeW").value;
+    clearTimeout(_optT);
+    _optT=setTimeout(()=>{ if(state.files.length){ rebuild(); draw(); } },400);
   });
 });
 $("kind").addEventListener("change",()=>{
@@ -371,11 +502,11 @@ $("btnFixAll").onclick=()=>{
   state.files.forEach(f=>{
     fixFile(f);
     const fd=f.fixedDiag;
-    if(fd.bgLeak||fd.faint||fd.ghostRGB) allOK=false;
-    log(`${f.name}: 背景${f.diag.bgLeak}→${fd.bgLeak} / 薄${f.diag.faint}→${fd.faint} / 色${f.diag.ghostRGB}→${fd.ghostRGB}`);
+    if(fd.bgLeak||fd.inner||fd.ghostRGB) allOK=false;
+    log(`${f.name}: 背景${f.diag.bgLeak}→${fd.bgLeak} / 内部${f.diag.inner}→${fd.inner} / 色${f.diag.ghostRGB}→${fd.ghostRGB}`);
   });
   state.view="fixed"; setTab(); rebuild(); draw();
-  toast(allOK?"✅ 全ファイルの透過漏れを修正しました":"修正しました（一部に残りあり・ログ参照）");
+  toast(allOK?"✅ 透過漏れ・内部透過をすべて修正しました":"修正しました（一部に残りあり・ログ参照）");
 };
 /* ===== LINE互換APNGエンコーダ（各フレームをフルフレームで書く厳密版） ===== */
 function crc32(buf){
@@ -504,7 +635,7 @@ $("btnZip").onclick=async ()=>{
   setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},5000);
   toast(over? `保存しました（⚠${over}件が300KB超・要削減）` : "✅ 修正版ZIPを保存しました");
 };
-window.tool={state,diagnose,fixFile,addFile,rebuild,select,encodePNG};
+window.tool={state,diagnose,fixFile,addFile,rebuild,select,encodePNG,classifyFrame,scanFrames,getOpts};
 </script>
 </body>
 </html>
